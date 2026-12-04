@@ -76,6 +76,7 @@ pub fn register_metal_features(props: &mut DeviceProperties) {
     // registers.
     let combinations = supported_cmma_combinations_metal(&MetalArchitecture::Metal3);
     register_wmma_features(combinations, props);
+    props.features.matmul.cmma_add = true;
     let combinations = supported_mma_combinations_metal(&MetalArchitecture::Metal3);
     register_mma_features(combinations, props);
 }

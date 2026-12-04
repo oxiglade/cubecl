@@ -159,6 +159,21 @@ impl MemoryEffectsOp for MultiplyAccumulateFromOp {
     }
 }
 
+/// Add two matrices cell by cell: `out = lhs + rhs`.
+/// Note: Unlike most matrix ops, this does not have implicit synchronization because there's no
+/// coordination between threads.
+#[cube_op(name = "matrix.add")]
+#[result_ty(none)]
+#[op_traits(CanMaterialize, HasSideEffects)]
+pub struct AddOp {
+    #[operand(ptr_read)]
+    pub lhs: Value,
+    #[operand(ptr_read)]
+    pub rhs: Value,
+    #[operand(ptr_write)]
+    pub out: Value,
+}
+
 /// Cast a matrix from one type to another.
 /// Note: Unlike most matrix ops, this does not have implicit synchronization because there's no
 /// coordination between threads.

@@ -9,7 +9,7 @@
 use cubecl_core::{
     cmma::{MatrixIdent, MatrixLayout, MatrixShape},
     ir::{
-        dialect::matrix::{LoadOp, MatrixLayoutAttr, MultiplyAccumulateFromOp},
+        dialect::matrix::{AddOp, LoadOp, MatrixLayoutAttr, MultiplyAccumulateFromOp},
         interfaces::{TypeExt, TypedExt},
         prelude::*,
         types::matrix::MatrixScope,
@@ -41,6 +41,30 @@ pub(crate) fn is_cube(ctx: &Context, matrix: Value) -> bool {
 }
 
 pub(crate) fn declare(ctx: &Context, matrix: Value) -> String {
+    let ty = tensor_ty(ctx, matrix);
+    let id = matrix.name(ctx);
+    format!("{ty} {id}_store; thread {ty}* {id} = &{id}_store;\n")
+}
+
+pub(crate) fn add(ctx: &Context, op: &AddOp) -> String {
+    let ty = tensor_ty(ctx, op.out(ctx));
+    assert!(
+        tensor_ty(ctx, op.lhs(ctx)) == ty && tensor_ty(ctx, op.rhs(ctx)) == ty,
+        "Metal adds cube-scoped matrices that hold their cells alike: write all three with \
+         multiplies of one shape, layout and operand type"
+    );
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    let out = op.out(ctx).name(ctx);
+    format!(
+        "#pragma clang loop unroll(full)
+for (ushort i = 0; i < {out}->get_capacity(); ++i) if ({out}->is_valid_element(i)) (*{out})[i] = (*{lhs})[i] + (*{rhs})[i];\n"
+    )
+}
+
+/// The `cooperative_tensor` holding a cube-scoped accumulator, named after the multiply that
+/// writes it.
+fn tensor_ty(ctx: &Context, matrix: Value) -> String {
     let ty = matrix_ty(ctx, matrix);
     assert_eq!(
         ty.ident,
@@ -52,15 +76,13 @@ pub(crate) fn declare(ctx: &Context, matrix: Value) -> String {
         .into_iter()
         .find_map(|it| Operation::get_op::<MultiplyAccumulateFromOp>(it.user_op(), ctx))
         .expect("A cube-scoped accumulator is written by `cmma::execute` from `cmma::MatrixView`s");
-    let ty = format!(
+    format!(
         "{}::cooperative_tensor_destination_t<{}, {}, {}>",
         op_ty(ctx, &mma),
         view_ty(&writable_ptr(ctx, mma.lhs(ctx))),
         view_ty(&writable_ptr(ctx, mma.rhs(ctx))),
         ty.elem_ty.to_cpp(ctx),
-    );
-    let id = matrix.name(ctx);
-    format!("{ty} {id}_store; thread {ty}* {id} = &{id}_store;\n")
+    )
 }
 
 pub(crate) fn load(ctx: &Context, op: &LoadOp) -> String {

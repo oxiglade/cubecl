@@ -100,6 +100,8 @@ pub struct MatmulFeatures {
     /// Cube MMA reads `A` and `B` from memory as it multiplies, so `execute` passes it views of
     /// them instead of loading them first.
     pub cube_mma_in_place: bool,
+    /// Matrices of one type add cell by cell (`cmma::add`).
+    pub cmma_add: bool,
     /// The manual MMA feature enables cooperative matrix-multiply with manually managed data
     /// movement
     pub mma: BTreeSet<MmaConfig>,

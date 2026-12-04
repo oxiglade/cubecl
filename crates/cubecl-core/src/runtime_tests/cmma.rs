@@ -624,7 +624,8 @@ pub fn test_simple_1_typed<R: Runtime, I: Float + CubeElement, A: Float + CubeEl
 
 #[cube(launch)]
 /// `out = lhs · rhs` with `A` and `B` as views of shared memory filled after the views are made, so
-/// a view read where it is made rather than at the multiply sees the memory before the fill.
+/// a view read where it is made rather than at the multiply sees the memory before the fill. With
+/// `add`, a second product plus one is summed in by [`cmma::add`].
 pub fn kernel_views<S: cmma::MatrixScope + Send + Sync + 'static>(
     lhs: &[f16],
     rhs: &[f16],
@@ -632,6 +633,7 @@ pub fn kernel_views<S: cmma::MatrixScope + Send + Sync + 'static>(
     #[comptime] m: usize,
     #[comptime] n: usize,
     #[comptime] k: usize,
+    #[comptime] add: bool,
 ) {
     let mut stage_a = Shared::<[f16]>::new_slice(m * k);
     let mut stage_b = Shared::<[f16]>::new_slice(k * n);
@@ -657,6 +659,18 @@ pub fn kernel_views<S: cmma::MatrixScope + Send + Sync + 'static>(
         0.0,
     );
     cmma::execute(&a, &b, &c, &c);
+    if add {
+        let d = cmma::Matrix::<f32, S>::from_value(
+            cmma::MatrixIdent::Accumulator,
+            m,
+            n,
+            k,
+            cmma::MatrixLayout::Undefined,
+            1.0,
+        );
+        cmma::execute(&a, &b, &d, &d);
+        cmma::add(&c, &d, &c);
+    }
     cmma::store(out, &c, n as u32, cmma::MatrixLayout::RowMajor);
 }
 
@@ -672,7 +686,7 @@ pub fn test_views<R: Runtime>(client: Client, cube_dimensions: CubeDim) {
     };
     println!("Running config {config:?}");
     let (m, n, k) = (config.m as usize, config.n as usize, config.k as usize);
-    check_views::<cmma::Plane>(client, cube_dimensions, m, n, k);
+    check_views::<cmma::Plane>(client, cube_dimensions, m, n, k, false);
 }
 
 /// [`test_views`] on cube-scoped matrices run by `units` units, at the granularity of the device's
@@ -694,7 +708,7 @@ pub fn test_cube_views<R: Runtime>(client: Client, units: u32) {
         config.n_granularity as usize,
         config.k_granularity as usize,
     );
-    check_views::<Cube>(client, CubeDim::new_1d(units), m, n, k);
+    check_views::<Cube>(client, CubeDim::new_1d(units), m, n, k, false);
 }
 
 fn check_views<S: cmma::MatrixScope + Send + Sync + 'static>(
@@ -703,15 +717,17 @@ fn check_views<S: cmma::MatrixScope + Send + Sync + 'static>(
     m: usize,
     n: usize,
     k: usize,
+    add: bool,
 ) {
     let lhs: Vec<f16> = (0..m * k).map(|i| f16::from_f32((i % 7) as f32)).collect();
     let rhs: Vec<f16> = (0..k * n).map(|i| f16::from_f32((i % 5) as f32)).collect();
     let expected: Vec<f32> = (0..m * n)
         .map(|cell| {
             let (row, col) = (cell / n, cell % n);
-            (0..k)
+            let product: f32 = (0..k)
                 .map(|i| lhs[row * k + i].to_f32() * rhs[col * k + i].to_f32())
-                .sum()
+                .sum();
+            if add { 2.0 * product + 1.0 } else { product }
         })
         .collect();
 
@@ -728,10 +744,54 @@ fn check_views<S: cmma::MatrixScope + Send + Sync + 'static>(
         m,
         n,
         k,
+        add,
     );
 
     let actual = client.read_one_unchecked(out);
     assert_eq!(f32::from_bytes(&actual), expected.as_slice());
+}
+
+/// [`test_views`] with a second product summed in by [`cmma::add`].
+pub fn test_add<R: Runtime>(client: Client, cube_dimensions: CubeDim) {
+    if !client.features().matmul.cmma_add {
+        println!("Unsupported, skipping");
+        return;
+    }
+    let f16_type = ElemType::Float(FloatKind::F16);
+    let Some(config) = client.features().matmul.cmma.iter().copied().find(|c| {
+        c.a_type == f16_type && c.b_type == f16_type && c.cd_type == ElemType::Float(FloatKind::F32)
+    }) else {
+        println!("Unsupported, skipping");
+        return;
+    };
+    println!("Running config {config:?}");
+    let (m, n, k) = (config.m as usize, config.n as usize, config.k as usize);
+    check_views::<cmma::Plane>(client, cube_dimensions, m, n, k, true);
+}
+
+/// [`test_cube_views`] with a second product summed in by [`cmma::add`].
+pub fn test_cube_add<R: Runtime>(client: Client, units: u32) {
+    if !client.features().matmul.cmma_add {
+        println!("Unsupported, skipping");
+        return;
+    }
+    let f16_type = ElemType::Float(FloatKind::F16);
+    let Some(config) = client.features().matmul.cube_mma.iter().copied().find(|c| {
+        c.a_type == f16_type
+            && c.b_type == f16_type
+            && c.cd_type == ElemType::Float(FloatKind::F32)
+            && c.units_per_block.is_none_or(|it| it == units)
+    }) else {
+        println!("No valid config for cube matmul, skipping");
+        return;
+    };
+    println!("Running config {config:?} with cube dim {units}");
+    let (m, n, k) = (
+        config.m_granularity as usize,
+        config.n_granularity as usize,
+        config.k_granularity as usize,
+    );
+    check_views::<Cube>(client, CubeDim::new_1d(units), m, n, k, true);
 }
 
 #[cube(launch)]
@@ -3354,6 +3414,13 @@ macro_rules! testgen_cmma {
         }
 
         #[$crate::runtime_tests::test_log::test]
+        fn test_cmma_add() {
+            let client = TestRuntime::client(&Default::default());
+            let cube_dimensions = cube_dim::<TestRuntime>(&client);
+            cubecl_core::runtime_tests::cmma::test_add::<TestRuntime>(client, cube_dimensions);
+        }
+
+        #[$crate::runtime_tests::test_log::test]
         fn test_cmma_downcast() {
             let client = TestRuntime::client(&Default::default());
             let cube_dimensions = cube_dim::<TestRuntime>(&client);
@@ -3445,6 +3512,14 @@ macro_rules! testgen_cmma {
             for units in [32, 64, 128, 256] {
                 let client = TestRuntime::client(&Default::default());
                 cubecl_core::runtime_tests::cmma::test_cube_views::<TestRuntime>(client, units);
+            }
+        }
+
+        #[$crate::runtime_tests::test_log::test]
+        fn test_cube_mma_add() {
+            for units in [32, 64, 128, 256] {
+                let client = TestRuntime::client(&Default::default());
+                cubecl_core::runtime_tests::cmma::test_cube_add::<TestRuntime>(client, units);
             }
         }
 

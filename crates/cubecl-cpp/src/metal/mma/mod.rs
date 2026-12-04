@@ -9,7 +9,7 @@ use cubecl_core::{
     cmma::{MatrixLayout, MatrixShape, MatrixType},
     ir::{
         dialect::matrix::{
-            CastOp, FillOp, LoadOp, MultiplyAccumulateFromOp, MultiplyAccumulateOp, StoreOp,
+            AddOp, CastOp, FillOp, LoadOp, MultiplyAccumulateFromOp, MultiplyAccumulateOp, StoreOp,
         },
         interfaces::TypedExt,
         prelude::*,
@@ -107,6 +107,24 @@ metal_op!(MultiplyAccumulateOp, |op, ctx| {
 
 metal_op!(MultiplyAccumulateFromOp, |op, ctx| {
     cube::multiply_accumulate_from(ctx, op)
+});
+
+metal_op!(AddOp, |op, ctx| {
+    if cube::is_cube(ctx, op.out(ctx)) {
+        return cube::add(ctx, op);
+    }
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    let out = op.out(ctx).name(ctx);
+    let threads_per_simdgroup = ctx.aux_ty::<CompilationOptions>().warp_size;
+    let elements_held_by_each_thread =
+        elements_held_by_each_thread(&matrix_ty(ctx, op.out(ctx)).shape, threads_per_simdgroup);
+    format!(
+        "
+for(int e=0; e<{elements_held_by_each_thread}; e++) {{
+    {out}->thread_elements()[e] = {lhs}->thread_elements()[e] + {rhs}->thread_elements()[e];
+}}"
+    )
 });
 
 metal_op!(CastOp, |op, ctx| {

@@ -1453,6 +1453,33 @@ pub mod execute {
     }
 }
 
+/// `out = lhs + rhs`, cell by cell. Only on a device with `features.matmul.cmma_add`.
+#[allow(unused_variables)]
+pub fn add<C: CubePrimitive, S: MatrixScope>(
+    lhs: &Matrix<C, S>,
+    rhs: &Matrix<C, S>,
+    out: &Matrix<C, S>,
+) {
+    unexpanded!()
+}
+
+/// Module containing the expand function for [`add()`].
+pub mod add {
+    use cubecl_ir::dialect::matrix::AddOp;
+
+    use super::*;
+
+    /// Expand method of [`add()`].
+    pub fn expand<C: CubePrimitive, S: MatrixScope>(
+        scope: &Scope,
+        lhs: &MatrixExpand<C, S>,
+        rhs: &MatrixExpand<C, S>,
+        out: &MatrixExpand<C, S>,
+    ) {
+        scope.register(&AddOp::new(scope.ctx_mut(), lhs.elem, rhs.elem, out.elem));
+    }
+}
+
 /// Cast the matrix fragment to a different type
 #[allow(unused_variables)]
 pub fn cast<C: CubePrimitive, O: CubePrimitive, S: MatrixScope>(
